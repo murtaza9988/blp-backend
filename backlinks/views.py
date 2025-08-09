@@ -1,244 +1,266 @@
 from rest_framework import status, generics, permissions, filters
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q
 from django.utils import timezone
-from .models import Backlink, BacklinkOrder
+from .models import BacklinkOrder, SavedSearch, Favorite
 from .serializers import (
-    BacklinkSerializer, BacklinkCreateSerializer, BacklinkUpdateSerializer,
-    BacklinkPurchaseSerializer, BacklinkReviewSerializer, BacklinkOrderSerializer,
-    BacklinkOrderCreateSerializer, BacklinkSearchSerializer
+    BacklinkOrderSerializer, BacklinkOrderCreateSerializer, BacklinkOrderUpdateSerializer,
+    BacklinkOrderWorkflowSerializer, SavedSearchSerializer, FavoriteSerializer,
+    DisputeSerializer, ReviewSerializer
 )
 
 
 # Create your views here.
 
 
-class BacklinkListView(generics.ListCreateAPIView):
-    """View for listing and creating backlinks"""
-    queryset = Backlink.objects.filter(status='available')
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['content_type', 'placement_position', 'is_dofollow', 'is_sponsored']
-    search_fields = ['target_url', 'anchor_text', 'description', 'website__domain']
-    ordering_fields = ['price', 'domain_authority', 'page_authority', 'created_at']
-    ordering = ['-domain_authority', '-page_authority']
-    
-    def get_serializer_class(self):
-        if self.request.method == 'POST':
-            return BacklinkCreateSerializer
-        return BacklinkSerializer
-    
-    def perform_create(self, serializer):
-        serializer.save(seller=self.request.user)
-
-
-class BacklinkDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """View for backlink details"""
-    queryset = Backlink.objects.all()
-    serializer_class = BacklinkSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_serializer_class(self):
-        if self.request.method in ['PUT', 'PATCH']:
-            return BacklinkUpdateSerializer
-        return BacklinkSerializer
-
-
-class BacklinkSearchView(generics.ListAPIView):
-    """View for advanced backlink search"""
-    serializer_class = BacklinkSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_queryset(self):
-        queryset = Backlink.objects.filter(status='available')
-        
-        # Get search parameters
-        min_da = self.request.query_params.get('min_da')
-        max_da = self.request.query_params.get('max_da')
-        min_price = self.request.query_params.get('min_price')
-        max_price = self.request.query_params.get('max_price')
-        content_type = self.request.query_params.get('content_type')
-        placement_position = self.request.query_params.get('placement_position')
-        is_dofollow = self.request.query_params.get('is_dofollow')
-        category = self.request.query_params.get('category')
-        niche = self.request.query_params.get('niche')
-        language = self.request.query_params.get('language')
-        search = self.request.query_params.get('search')
-        
-        # Apply filters
-        if min_da:
-            queryset = queryset.filter(domain_authority__gte=min_da)
-        if max_da:
-            queryset = queryset.filter(domain_authority__lte=max_da)
-        if min_price:
-            queryset = queryset.filter(price__gte=min_price)
-        if max_price:
-            queryset = queryset.filter(price__lte=max_price)
-        if content_type:
-            queryset = queryset.filter(content_type=content_type)
-        if placement_position:
-            queryset = queryset.filter(placement_position=placement_position)
-        if is_dofollow is not None:
-            queryset = queryset.filter(is_dofollow=is_dofollow.lower() == 'true')
-        if category:
-            queryset = queryset.filter(website__category__icontains=category)
-        if niche:
-            queryset = queryset.filter(website__niche__icontains=niche)
-        if language:
-            queryset = queryset.filter(website__language=language)
-        if search:
-            queryset = queryset.filter(
-                Q(target_url__icontains=search) |
-                Q(anchor_text__icontains=search) |
-                Q(description__icontains=search) |
-                Q(website__domain__icontains=search) |
-                Q(website__name__icontains=search)
-            )
-        
-        return queryset.order_by('-domain_authority', '-page_authority')
-
-
-class UserBacklinksView(generics.ListAPIView):
-    """View for listing user's backlinks (as seller)"""
-    serializer_class = BacklinkSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_queryset(self):
-        return Backlink.objects.filter(seller=self.request.user)
-
-
-class UserPurchasedBacklinksView(generics.ListAPIView):
-    """View for listing user's purchased backlinks (as buyer)"""
-    serializer_class = BacklinkSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_queryset(self):
-        return Backlink.objects.filter(buyer=self.request.user)
-
-
-class BacklinkPurchaseView(generics.UpdateAPIView):
-    """View for purchasing a backlink"""
-    queryset = Backlink.objects.filter(status='available')
-    serializer_class = BacklinkPurchaseSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def update(self, request, *args, **kwargs):
-        backlink = self.get_object()
-        
-        # Check if user has enough balance
-        if request.user.balance < backlink.price:
-            return Response({
-                'error': 'Insufficient balance'
-            }, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Update backlink
-        backlink.buyer = request.user
-        backlink.status = 'pending'
-        backlink.purchased_at = timezone.now()
-        backlink.save()
-        
-        # Create order
-        order = BacklinkOrder.objects.create(
-            backlink=backlink,
-            buyer=request.user,
-            amount=backlink.price,
-            commission=backlink.commission_amount,
-            seller_amount=backlink.seller_amount,
-            payment_method='balance'
-        )
-        
-        # Deduct from user balance
-        request.user.balance -= backlink.price
-        request.user.total_spent += backlink.price
-        request.user.save()
-        
-        # Add to seller balance
-        seller = backlink.seller
-        seller.balance += backlink.seller_amount
-        seller.total_earned += backlink.seller_amount
-        seller.save()
-        
-        return Response({
-            'message': 'Backlink purchased successfully',
-            'order': BacklinkOrderSerializer(order).data
-        })
-
-
-class BacklinkReviewView(generics.UpdateAPIView):
-    """View for reviewing a backlink"""
-    queryset = Backlink.objects.filter(status='completed')
-    serializer_class = BacklinkReviewSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def update(self, request, *args, **kwargs):
-        backlink = self.get_object()
-        
-        # Check if user is the buyer
-        if backlink.buyer != request.user:
-            return Response({
-                'error': 'You can only review backlinks you purchased'
-            }, status=status.HTTP_403_FORBIDDEN)
-        
-        # Update review
-        backlink.rating = request.data.get('rating')
-        backlink.review = request.data.get('review')
-        backlink.reviewed_at = timezone.now()
-        backlink.save()
-        
-        return Response({
-            'message': 'Review submitted successfully'
-        })
-
-
 class BacklinkOrderListView(generics.ListAPIView):
-    """View for listing backlink orders"""
+    """View for listing user's backlink orders"""
     serializer_class = BacklinkOrderSerializer
     permission_classes = [permissions.IsAuthenticated]
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ['status']
+    ordering_fields = ['created_at', 'price']
+    ordering = ['-created_at']
     
     def get_queryset(self):
-        return BacklinkOrder.objects.filter(buyer=self.request.user)
+        user = self.request.user
+        # Show orders where user is either buyer or seller
+        return BacklinkOrder.objects.filter(
+            Q(buyer=user) | Q(website__seller=user)
+        )
 
 
 class BacklinkOrderDetailView(generics.RetrieveAPIView):
-    """View for backlink order details"""
-    queryset = BacklinkOrder.objects.all()
+    """View for detailed backlink order information"""
     serializer_class = BacklinkOrderSerializer
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return BacklinkOrder.objects.filter(buyer=self.request.user)
+        user = self.request.user
+        return BacklinkOrder.objects.filter(
+            Q(buyer=user) | Q(website__seller=user)
+        )
+
+
+class BacklinkOrderCreateView(generics.CreateAPIView):
+    """View for creating new backlink orders"""
+    serializer_class = BacklinkOrderCreateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def perform_create(self, serializer):
+        order = serializer.save()
+        # Set initial status
+        order.status = 'pending_payment'
+        order.save()
+
+
+class BacklinkOrderUpdateView(generics.UpdateAPIView):
+    """View for updating backlink order details"""
+    serializer_class = BacklinkOrderUpdateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        return BacklinkOrder.objects.filter(buyer=user)
+
+
+class BacklinkOrderWorkflowView(generics.UpdateAPIView):
+    """View for workflow status updates"""
+    serializer_class = BacklinkOrderWorkflowSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        return BacklinkOrder.objects.filter(
+            Q(buyer=user) | Q(website__seller=user)
+        )
+    
+    def perform_update(self, serializer):
+        order = serializer.save()
+        
+        # Update timestamps based on status
+        if order.status == 'buyer_details_pending':
+            order.buyer_details_submitted_at = timezone.now()
+        elif order.status == 'seller_review_pending':
+            order.seller_confirmed_at = timezone.now()
+        elif order.status == 'completed':
+            order.completed_at = timezone.now()
+        
+        order.save()
+
+
+class SavedSearchListView(generics.ListCreateAPIView):
+    """View for user's saved searches"""
+    serializer_class = SavedSearchSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return SavedSearch.objects.filter(user=self.request.user)
+
+
+class SavedSearchDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """View for managing saved searches"""
+    serializer_class = SavedSearchSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return SavedSearch.objects.filter(user=self.request.user)
+
+
+class FavoriteListView(generics.ListCreateAPIView):
+    """View for user's favorite backlinks"""
+    serializer_class = FavoriteSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return Favorite.objects.filter(user=self.request.user)
+
+
+class FavoriteDetailView(generics.RetrieveDestroyAPIView):
+    """View for managing favorites"""
+    serializer_class = FavoriteSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return Favorite.objects.filter(user=self.request.user)
+
+
+class DisputeCreateView(generics.UpdateAPIView):
+    """View for filing disputes"""
+    serializer_class = DisputeSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        return BacklinkOrder.objects.filter(
+            Q(buyer=user) | Q(website__seller=user)
+        )
+
+
+class ReviewCreateView(generics.UpdateAPIView):
+    """View for submitting reviews"""
+    serializer_class = ReviewSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        return BacklinkOrder.objects.filter(
+            Q(buyer=user) | Q(website__seller=user)
+        )
 
 
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
-def backlink_stats_view(request):
-    """View for backlink statistics"""
+def order_stats(request):
+    """Get statistics for user's orders"""
     user = request.user
     
-    # As seller
-    selling_stats = {
-        'total_listed': Backlink.objects.filter(seller=user).count(),
-        'total_sold': Backlink.objects.filter(seller=user, status='completed').count(),
-        'total_earned': float(sum(
-            backlink.seller_amount for backlink in 
-            Backlink.objects.filter(seller=user, status='completed')
-        )),
-        'pending_orders': Backlink.objects.filter(seller=user, status='pending').count(),
-    }
+    # Buyer stats
+    buyer_orders = BacklinkOrder.objects.filter(buyer=user)
+    total_purchases = buyer_orders.count()
+    completed_purchases = buyer_orders.filter(status='completed').count()
+    total_spent = sum(order.total_amount for order in buyer_orders.filter(status='completed'))
     
-    # As buyer
-    buying_stats = {
-        'total_purchased': Backlink.objects.filter(buyer=user).count(),
-        'total_spent': float(sum(
-            backlink.price for backlink in 
-            Backlink.objects.filter(buyer=user)
-        )),
-        'completed_orders': Backlink.objects.filter(buyer=user, status='completed').count(),
-        'pending_orders': Backlink.objects.filter(buyer=user, status='pending').count(),
-    }
+    # Seller stats
+    seller_orders = BacklinkOrder.objects.filter(website__seller=user)
+    total_sales = seller_orders.count()
+    completed_sales = seller_orders.filter(status='completed').count()
+    total_earned = sum(order.seller_payout_amount for order in seller_orders.filter(status='completed'))
+    
+    # Pending actions
+    pending_buyer_actions = buyer_orders.filter(status='buyer_details_pending').count()
+    pending_seller_actions = seller_orders.filter(status='seller_review_pending').count()
     
     return Response({
-        'selling': selling_stats,
-        'buying': buying_stats
+        'buyer': {
+            'total_purchases': total_purchases,
+            'completed_purchases': completed_purchases,
+            'total_spent': total_spent,
+            'pending_actions': pending_buyer_actions,
+        },
+        'seller': {
+            'total_sales': total_sales,
+            'completed_sales': completed_sales,
+            'total_earned': total_earned,
+            'pending_actions': pending_seller_actions,
+        }
     })
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def toggle_favorite(request, website_id):
+    """Toggle favorite status for a website"""
+    try:
+        from websites.models import Website
+        website = Website.objects.get(id=website_id, status='active')
+        
+        favorite, created = Favorite.objects.get_or_create(
+            user=request.user,
+            website=website
+        )
+        
+        if not created:
+            favorite.delete()
+            return Response({'favorited': False})
+        
+        return Response({'favorited': True})
+        
+    except Website.DoesNotExist:
+        return Response(
+            {'error': 'Website not found'}, 
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def confirm_delivery(request, order_id):
+    """Buyer confirms delivery of backlink"""
+    try:
+        order = BacklinkOrder.objects.get(
+            id=order_id,
+            buyer=request.user,
+            status='in_progress'
+        )
+        
+        order.status = 'completed'
+        order.completed_at = timezone.now()
+        order.save()
+        
+        # Here you would trigger the escrow release
+        # For now, we'll just update the status
+        
+        return Response({'message': 'Delivery confirmed successfully'})
+        
+    except BacklinkOrder.DoesNotExist:
+        return Response(
+            {'error': 'Order not found or cannot be confirmed'}, 
+            status=status.HTTP_404_NOT_FOUND
+        )
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def mark_as_complete(request, order_id):
+    """Seller marks order as complete"""
+    try:
+        order = BacklinkOrder.objects.get(
+            id=order_id,
+            website__seller=request.user,
+            status='seller_review_pending'
+        )
+        
+        order.status = 'in_progress'
+        order.save()
+        
+        return Response({'message': 'Order marked as complete'})
+        
+    except BacklinkOrder.DoesNotExist:
+        return Response(
+            {'error': 'Order not found or cannot be marked as complete'}, 
+            status=status.HTTP_404_NOT_FOUND
+        )

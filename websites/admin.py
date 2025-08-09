@@ -1,65 +1,37 @@
 from django.contrib import admin
-from .models import Website, WebsitePage
+from .models import Website
 
 
 @admin.register(Website)
 class WebsiteAdmin(admin.ModelAdmin):
     """Admin interface for Website model"""
     
-    list_display = ('domain', 'name', 'owner', 'domain_authority', 'monthly_traffic', 'is_verified', 'is_active', 'commission_rate')
-    list_filter = ('is_verified', 'is_active', 'language', 'category', 'created_at')
-    search_fields = ('domain', 'name', 'owner__email', 'owner__username')
-    ordering = ('-domain_authority', '-monthly_traffic')
+    list_display = ('url', 'title', 'seller', 'backlink_type', 'price', 'domain_authority', 'status', 'created_at')
+    list_filter = ('status', 'backlink_type', 'created_at')
+    search_fields = ('url', 'title', 'seller__email', 'seller__username')
+    ordering = ('-created_at',)
     
     fieldsets = (
         ('Basic Info', {
-            'fields': ('owner', 'domain', 'name', 'description')
+            'fields': ('seller', 'url', 'title', 'description')
         }),
-        ('Metrics', {
-            'fields': ('domain_authority', 'page_authority', 'monthly_traffic', 'alexa_rank')
+        ('Backlink Details', {
+            'fields': ('backlink_type', 'price')
         }),
-        ('Content Info', {
-            'fields': ('language', 'category', 'niche')
+        ('SEO Metrics', {
+            'fields': ('domain_authority', 'page_authority', 'organic_traffic', 'referring_domains')
         }),
-        ('Status', {
-            'fields': ('is_verified', 'is_active', 'verification_date')
-        }),
-        ('Commission', {
-            'fields': ('commission_rate',)
+        ('Status & Moderation', {
+            'fields': ('status', 'rejection_reason', 'reviewed_by', 'reviewed_at')
         }),
     )
     
-    readonly_fields = ('created_at', 'updated_at')
+    readonly_fields = ('created_at', 'updated_at', 'reviewed_by', 'reviewed_at')
     
     def get_queryset(self, request):
-        return super().get_queryset(request).select_related('owner')
-
-
-@admin.register(WebsitePage)
-class WebsitePageAdmin(admin.ModelAdmin):
-    """Admin interface for WebsitePage model"""
+        return super().get_queryset(request).select_related('seller', 'reviewed_by')
     
-    list_display = ('website', 'title', 'url', 'page_authority', 'monthly_traffic', 'is_available', 'available_slots')
-    list_filter = ('is_available', 'content_type', 'website__is_verified')
-    search_fields = ('website__domain', 'title', 'url')
-    ordering = ('-page_authority', '-monthly_traffic')
-    
-    fieldsets = (
-        ('Page Info', {
-            'fields': ('website', 'url', 'title', 'description')
-        }),
-        ('Metrics', {
-            'fields': ('page_authority', 'monthly_traffic')
-        }),
-        ('Content Type', {
-            'fields': ('content_type',)
-        }),
-        ('Availability', {
-            'fields': ('is_available', 'max_backlinks', 'current_backlinks')
-        }),
-    )
-    
-    readonly_fields = ('created_at', 'updated_at', 'available_slots')
-    
-    def get_queryset(self, request):
-        return super().get_queryset(request).select_related('website')
+    def save_model(self, request, obj, form, change):
+        if 'status' in form.changed_data:
+            obj.reviewed_by = request.user
+        super().save_model(request, obj, form, change)

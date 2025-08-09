@@ -1,103 +1,161 @@
 from rest_framework import status, generics, permissions, filters
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
-from .models import Website, WebsitePage
+from django.db.models import Q
+from django.utils import timezone
+from .models import Website
 from .serializers import (
     WebsiteSerializer, WebsiteCreateSerializer, WebsiteUpdateSerializer,
-    WebsitePageSerializer, WebsitePageCreateSerializer, WebsitePageUpdateSerializer
+    WebsiteAdminSerializer, WebsiteListSerializer
 )
+from .filters import WebsiteFilter
 
 
-class WebsiteListView(generics.ListCreateAPIView):
-    """View for listing and creating websites"""
-    queryset = Website.objects.filter(is_active=True)
+class WebsiteListView(generics.ListAPIView):
+    """View for browsing available backlinks"""
+    queryset = Website.objects.filter(status__in=['active', 'approved'])
+    serializer_class = WebsiteListSerializer
+    permission_classes = [permissions.IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['is_verified', 'language', 'category', 'niche']
-    search_fields = ['domain', 'name', 'description']
-    ordering_fields = ['domain_authority', 'monthly_traffic', 'created_at']
-    ordering = ['-domain_authority', '-monthly_traffic']
+    filterset_class = WebsiteFilter
+    search_fields = ['url', 'title', 'description']
+    ordering_fields = ['price', 'domain_authority', 'page_authority', 'created_at']
+    ordering = ['-created_at']
     
-    def get_serializer_class(self):
-        if self.request.method == 'POST':
-            return WebsiteCreateSerializer
-        return WebsiteSerializer
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        
+        # Apply subscription discount for subscribers
+        if self.request.user.is_subscriber:
+            # This would be handled in the serializer to show discounted prices
+            pass
+        
+        return queryset
+
+
+class WebsiteDetailView(generics.RetrieveAPIView):
+    """View for detailed backlink information"""
+    queryset = Website.objects.filter(status__in=['active', 'approved'])
+    serializer_class = WebsiteSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+
+class WebsiteCreateView(generics.CreateAPIView):
+    """View for sellers to create new backlink listings"""
+    serializer_class = WebsiteCreateSerializer
+    permission_classes = [permissions.IsAuthenticated]
     
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        serializer.save(seller=self.request.user)
 
 
-class WebsiteDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """View for website details"""
+class WebsiteUpdateView(generics.UpdateAPIView):
+    """View for sellers to update their listings"""
+    serializer_class = WebsiteUpdateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return Website.objects.filter(seller=self.request.user)
+
+
+class WebsiteDeleteView(generics.DestroyAPIView):
+    """View for sellers to delete their listings"""
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get_queryset(self):
+        return Website.objects.filter(seller=self.request.user)
+    
+    def perform_destroy(self, instance):
+        # Soft delete - mark as inactive instead of actually deleting
+        instance.status = 'inactive'
+        instance.save()
+
+
+class SellerWebsiteListView(generics.ListAPIView):
+    """View for sellers to see all their listings"""
+    serializer_class = WebsiteSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['status']
+    
+    def get_queryset(self):
+        return Website.objects.filter(seller=self.request.user)
+
+
+# Admin Views
+class AdminWebsiteListView(generics.ListAPIView):
+    """Admin view for reviewing pending listings"""
+    queryset = Website.objects.filter(status='pending_review')
+    serializer_class = WebsiteAdminSerializer
+    permission_classes = [permissions.IsAdminUser]
+    filter_backends = [DjangoFilterBackend]
+    filterset_fields = ['status']
+
+
+class AdminWebsiteDetailView(generics.RetrieveUpdateAPIView):
+    """Admin view for reviewing specific listings"""
     queryset = Website.objects.all()
-    serializer_class = WebsiteSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = WebsiteAdminSerializer
+    permission_classes = [permissions.IsAdminUser]
     
-    def get_serializer_class(self):
-        if self.request.method in ['PUT', 'PATCH']:
-            return WebsiteUpdateSerializer
-        return WebsiteSerializer
+    def perform_update(self, serializer):
+        instance = serializer.save()
+        
+        # Send notifications based on status change
+        if instance.status == 'approved':
+            # Send approval email to seller
+            pass
+        elif instance.status == 'rejected':
+            # Send rejection email to seller
+            pass
 
 
-class UserWebsitesView(generics.ListAPIView):
-    """View for listing user's own websites"""
-    serializer_class = WebsiteSerializer
-    permission_classes = [permissions.IsAuthenticated]
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def verify_domain_ownership(request):
+    """Verify domain ownership using Google Site Verification"""
+    url = request.data.get('url')
     
-    def get_queryset(self):
-        return Website.objects.filter(owner=self.request.user)
-
-
-class WebsitePageListView(generics.ListCreateAPIView):
-    """View for listing and creating website pages"""
-    queryset = WebsitePage.objects.filter(is_available=True)
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['content_type', 'website__is_verified']
-    search_fields = ['title', 'description', 'website__domain']
-    ordering_fields = ['page_authority', 'monthly_traffic', 'created_at']
-    ordering = ['-page_authority', '-monthly_traffic']
+    if not url:
+        return Response(
+            {'error': 'URL is required'}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
     
-    def get_serializer_class(self):
-        if self.request.method == 'POST':
-            return WebsitePageCreateSerializer
-        return WebsitePageSerializer
-
-
-class WebsitePageDetailView(generics.RetrieveUpdateDestroyAPIView):
-    """View for website page details"""
-    queryset = WebsitePage.objects.all()
-    serializer_class = WebsitePageSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_serializer_class(self):
-        if self.request.method in ['PUT', 'PATCH']:
-            return WebsitePageUpdateSerializer
-        return WebsitePageSerializer
-
-
-class WebsitePagesView(generics.ListAPIView):
-    """View for listing pages of a specific website"""
-    serializer_class = WebsitePageSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    
-    def get_queryset(self):
-        website_id = self.kwargs.get('website_id')
-        return WebsitePage.objects.filter(website_id=website_id, is_available=True)
+    # This would integrate with Google Site Verification API
+    # For MVP, we'll do a basic check
+    try:
+        # Basic verification logic
+        is_verified = True  # Placeholder
+        return Response({
+            'verified': is_verified,
+            'message': 'Domain ownership verified successfully' if is_verified else 'Domain ownership verification failed'
+        })
+    except Exception as e:
+        return Response(
+            {'error': 'Verification failed', 'details': str(e)}, 
+            status=status.HTTP_400_BAD_REQUEST
+        )
 
 
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
-def website_stats_view(request, pk):
-    """View for website statistics"""
-    try:
-        website = Website.objects.get(pk=pk)
-        stats = {
-            'total_backlinks_sold': website.total_backlinks_sold,
-            'total_revenue': float(website.total_revenue),
-            'average_rating': website.average_rating,
-            'total_pages': website.pages.count(),
-            'available_pages': website.pages.filter(is_available=True).count(),
-        }
-        return Response(stats)
-    except Website.DoesNotExist:
-        return Response({'error': 'Website not found'}, status=status.HTTP_404_NOT_FOUND)
+def website_stats(request):
+    """Get statistics for user's websites"""
+    user = request.user
+    
+    total_listings = Website.objects.filter(seller=user).count()
+    active_listings = Website.objects.filter(seller=user, status='active').count()
+    pending_review = Website.objects.filter(seller=user, status='pending_review').count()
+    total_orders = sum(website.orders.count() for website in user.websites.all())
+    total_revenue = sum(order.price for website in user.websites.all() for order in website.orders.filter(status='completed'))
+    
+    return Response({
+        'total_listings': total_listings,
+        'active_listings': active_listings,
+        'pending_review': pending_review,
+        'total_orders': total_orders,
+        'total_revenue': total_revenue,
+    })

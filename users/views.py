@@ -39,7 +39,18 @@ class LoginView(APIView):
         password = request.data.get('password')
         
         if email and password:
+            # Try to authenticate with email first, then username
             user = authenticate(username=email, password=password)
+            if not user:
+                # If email doesn't work, try to find user by email and authenticate with username
+                try:
+                    from django.contrib.auth import get_user_model
+                    User = get_user_model()
+                    user_obj = User.objects.get(email=email)
+                    user = authenticate(username=user_obj.username, password=password)
+                except User.DoesNotExist:
+                    user = None
+            
             if user:
                 refresh = RefreshToken.for_user(user)
                 return Response({

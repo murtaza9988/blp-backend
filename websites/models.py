@@ -1,35 +1,48 @@
 from django.db import models
-from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.utils.translation import gettext_lazy as _
 
+User = get_user_model()
 
 class Website(models.Model):
-    """Model for websites that sell backlinks"""
+    """Model for websites that users want to sell backlinks from"""
     
-    # Basic website info
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='websites')
-    domain = models.CharField(max_length=255, unique=True)
-    name = models.CharField(max_length=200)
+    STATUS_CHOICES = [
+        ('pending_review', 'Pending Review'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('active', 'Active'),
+        ('inactive', 'Inactive'),
+    ]
+    
+    BACKLINK_TYPE_CHOICES = [
+        ('dofollow', 'DoFollow'),
+        ('nofollow', 'NoFollow'),
+        ('sponsored', 'Sponsored'),
+        ('ugc', 'UGC'),
+    ]
+    
+    # Basic info
+    seller = models.ForeignKey(User, on_delete=models.CASCADE, related_name='websites')
+    url = models.URLField(max_length=500)
+    title = models.CharField(max_length=200)
     description = models.TextField(blank=True, null=True)
     
-    # Website metrics
-    domain_authority = models.IntegerField(default=0)
-    page_authority = models.IntegerField(default=0)
-    monthly_traffic = models.IntegerField(default=0)
-    alexa_rank = models.IntegerField(default=0)
+    # Backlink details
+    backlink_type = models.CharField(max_length=20, choices=BACKLINK_TYPE_CHOICES, default='dofollow')
+    price = models.DecimalField(max_digits=10, decimal_places=2)
     
-    # Content info
-    language = models.CharField(max_length=10, default='en')
-    category = models.CharField(max_length=100, blank=True, null=True)
-    niche = models.CharField(max_length=100, blank=True, null=True)
+    # SEO metrics (from Ahrefs API)
+    domain_authority = models.IntegerField(null=True, blank=True)
+    page_authority = models.IntegerField(null=True, blank=True)
+    organic_traffic = models.IntegerField(null=True, blank=True)
+    referring_domains = models.IntegerField(null=True, blank=True)
     
-    # Status and verification
-    is_verified = models.BooleanField(default=False)
-    is_active = models.BooleanField(default=True)
-    verification_date = models.DateTimeField(blank=True, null=True)
-    
-    # Commission settings
-    commission_rate = models.DecimalField(max_digits=5, decimal_places=2, default=20.00)  # Default 20%
+    # Status and moderation
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending_review')
+    rejection_reason = models.TextField(blank=True, null=True)
+    reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_websites')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     
     # Timestamps
     created_at = models.DateTimeField(auto_now_add=True)
@@ -38,25 +51,18 @@ class Website(models.Model):
     class Meta:
         verbose_name = _('website')
         verbose_name_plural = _('websites')
-        ordering = ['-domain_authority', '-monthly_traffic']
+        ordering = ['-created_at']
     
     def __str__(self):
-        return self.domain
+        return f"{self.url} - {self.seller.email}"
     
     @property
-    def total_backlinks_sold(self):
-        return self.backlinks.filter(status='completed').count()
+    def is_available(self):
+        return self.status == 'active'
     
     @property
-    def total_revenue(self):
-        return sum(backlink.price for backlink in self.backlinks.filter(status='completed'))
-    
-    @property
-    def average_rating(self):
-        ratings = self.backlinks.filter(status='completed').exclude(rating__isnull=True)
-        if ratings.exists():
-            return sum(backlink.rating for backlink in ratings) / ratings.count()
-        return 0
+    def is_pending_review(self):
+        return self.status == 'pending_review'
 
 
 class WebsitePage(models.Model):
